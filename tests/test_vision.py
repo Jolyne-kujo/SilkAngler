@@ -43,6 +43,25 @@ class LandmarkTests(unittest.TestCase):
                     self.assertEqual((p.x, p.foot, p.facing), (520, 360, facing))
                     self.assertGreater(p.score, .99)
 
+    def test_green_lighting_keeps_the_cloak_distinct_from_foliage(self):
+        colors = np.array([[(94, 117, 185), (85, 79, 164), (72, 158, 84),
+                            (112, 150, 159), (164, 110, 158), (233, 249, 233)]], np.uint8)
+        self.assertEqual(vision.colors(colors).tolist(), [[191, 191, 0, 0, 0, 255]])
+
+    def test_tinted_cloak_preserves_wait_pose_and_cast_direction(self):
+        for facing in (-1, 1):
+            frame = np.full_like(blank(), (86, 149, 98))
+            symbol = vision.FEATURES["wait"]
+            if facing == 1:
+                symbol = cv2.flip(symbol, 1)
+            glyph = cv2.resize(symbol, (84, 104), interpolation=cv2.INTER_NEAREST)
+            patch = frame[290:394, 506:590]
+            patch[glyph == 255] = (230, 245, 234)
+            patch[glyph == 191] = (92, 121, 192)
+            p = vision.pose(frame, ("stand", "wait"), near=(480, 406))
+            self.assertEqual((p.name, p.facing, p.x, p.foot), ("wait", facing, 548, 406))
+            self.assertGreater(p.score, .87)
+
     def test_pickup_marker_is_local_to_the_player(self):
         frame = blank()
         mark = np.zeros((72, 72), np.uint8)
@@ -77,6 +96,21 @@ class StrikeTests(unittest.TestCase):
         self.assertGreater(vision.strike(frame, self.left), 0)
         self.assertEqual(vision.strike(frame, self.right), 0)
         self.assertGreater(vision.strike(cv2.flip(frame, 1), self.right), 0)
+
+    def test_a_lit_plant_does_not_hide_a_new_streak_or_trigger_on_camera_shake(self):
+        plant = blank()
+        cv2.line(plant, (304, 392), (320, 417), (175, 190, 190), 7)
+        self.assertGreater(vision.strike(plant, self.left), 0)
+        frame = translate(plant, 2)
+        self.assertEqual(vision.strike(frame, self.left, plant), 0)
+        cv2.line(frame, (104, 372), (136, 416), (185, 220, 251), 7)
+        self.assertGreater(vision.strike(frame, self.left, plant), 0)
+
+    def test_bright_diagonal_above_the_water_is_not_a_strike(self):
+        frame = blank()
+        cv2.line(frame, (184, 278), (220, 330), (180, 212, 250), 7)
+        self.assertEqual(vision.strike(frame, self.left), 0)
+        self.assertEqual(vision.strike(cv2.flip(frame, 1), self.right), 0)
 
     def test_splash_droplets_and_pulling_line_do_not_trigger(self):
         frame = blank()

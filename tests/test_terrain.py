@@ -39,6 +39,22 @@ class TerrainTests(unittest.TestCase):
         for direction in (-1, 1):
             self.assertTrue(deck(frame, 480, 400, direction, 92))
 
+    def test_shallow_texture_needs_a_short_step_and_continuous_support(self):
+        frame = np.zeros_like(walkway())
+        # Nine vertical changes in each column, with a clear horizontal pattern.
+        ramp = np.clip(np.arange(540) - 395, 0, 8) * 23
+        texture = 20 + 13 * (np.arange(960) % 4 < 2)
+        frame[:] = (ramp[:, None] + texture)[..., None]
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                self.assertTrue(deck(frame, 480, 400, direction, 36))
+                self.assertFalse(deck(frame, 480, 400, direction, 37))
+                for width in (8, 14):
+                    gap = frame.copy()
+                    x = 480 + 20 * direction
+                    gap[:, x:x+width] = 0
+                    self.assertFalse(deck(gap, 480, 400, direction, 36))
+
     def test_hole_between_start_and_endpoint_even_with_bright_edges(self):
         for direction in (-1, 1):
             for offset in (6, 18, 31, 48, 74, 87):

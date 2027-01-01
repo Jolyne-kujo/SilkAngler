@@ -33,6 +33,15 @@ class TransientTests(unittest.TestCase):
                 self.assertEqual(transient(cv2.flip(frame, 1), scene(), stance(-1)), score)
                 self.assertEqual(transient(frame, scene(), stance(-1)), 0)
 
+    def test_high_flash_is_ignored_while_a_simultaneous_water_flash_is_seen(self):
+        before = np.full_like(scene(), (68, 112, 49))
+        frame = before.copy()
+        fan(frame, 621, 396, (164, 196, 191), 1)
+        self.assertEqual(transient(frame, before, stance()), 0)
+        fan(frame, 850, 485, (148, 158, 175), 1)
+        self.assertGreater(transient(frame, before, stance()), 0)
+        self.assertGreater(transient(cv2.flip(frame, 1), before, stance(-1)), 0)
+
     def test_partial_streak_at_client_edge(self):
         frame = scene()
         fan(frame, 937, 422, (108, 130, 150), 1)

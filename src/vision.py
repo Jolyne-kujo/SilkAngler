@@ -26,7 +26,12 @@ def visible(frame):
 def colors(img):
     white = cv2.inRange(img, (126, 142, 162), (255, 255, 255))
     red = cv2.inRange(img, (15, 0, 120), (178, 99, 255))
-    return cv2.addWeighted(white, 1., red, .75, 0.)
+    # Green ambient light can lift both cool channels of the cloak. Keep
+    # salmon highlights only when red still leads both green and blue.
+    b, g, r = cv2.split(img)
+    tinted = cv2.inRange(img, (10, 100, 138), (190, 185, 255))
+    tinted &= cv2.inRange(cv2.subtract(r, cv2.max(b, g)), 30, 255)
+    return cv2.addWeighted(white, 1., red | tinted, .75, 0.)
 
 
 def pose(frame, names=("stand", "wait"), facing=0, near=None):
@@ -110,8 +115,8 @@ def flash(frame, x, foot):
     return cv2.countNonZero(cv2.inRange(crop, (176, 193, 209), (255, 255, 255)))
 
 
-def strike(frame, stance):
-    """The hooked effect is a large downward diagonal streak, distinct from a nibble."""
+def strike(frame, stance, prev=None):
+    """Find a bright diagonal against the line, checking its onset in live footage."""
     x, y, direction = stance.x, stance.foot, stance.facing
     # A streak slopes against the line. Test its sign in place so a right
     # cast does not require mirroring the entire frame.
@@ -121,7 +126,8 @@ def strike(frame, stance):
         left, right = max(0, x - 585), x - 76
     if right - left < 29:
         return 0
-    crop = frame[max(115, y - 132):min(y+205, 539), left:right]
+    top = max(115, y - 132)
+    crop = frame[top:min(y+205, 539), left:right]
     if crop.size == 0:
         return 0
     whites = cv2.inRange(crop, (115, 151, 177), (255, 255, 255))
@@ -129,6 +135,8 @@ def strike(frame, stance):
     _, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(whites, None))
     best = 0
     for i, (u, v, w, h, count) in enumerate(stats[1:], 1):
+        if top + v + h < y - 20:
+            continue
         if not (18 <= w <= 106 and 23 <= h <= 110 and 260 <= count <= 3600):
             continue
         cell = (labels[v:v+h, u:u+w] == i) & (whites[v:v+h, u:u+w] != 0)
@@ -137,5 +145,14 @@ def strike(frame, stance):
             continue
         corr = m["mu11"] / max(1., (m["mu20"] * m["mu02"])**.5)
         if -direction * corr > .51 and .29 < w/h < 2.2 and m["mu02"] / m["m00"] > 24:
+            if prev is not None:
+                # A pale plant can match the diagonal as the camera sways.
+                # Check the candidate alone, including a small motion margin.
+                row, col = top + v, left + u
+                a, b = max(0, row - 2), max(0, col - 2)
+                old = cv2.dilate(prev[a:row+h+2, b:col+w+2, 2], None, iterations=2)
+                gain = cv2.subtract(crop[v:v+h, u:u+w, 2], old[row-a:row-a+h, col-b:col-b+w])
+                if np.count_nonzero(gain[cell] >= 35) < 30:
+                    continue
             best = max(best, int(m["m00"]))
     return best

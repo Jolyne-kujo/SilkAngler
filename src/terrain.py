@@ -36,11 +36,17 @@ def _continuous(frame, left, right, y):
     depth = (vertical > 5).sum(axis=0)
     support = (vertical[:14].max(axis=0) >= 14) & (vertical.mean(axis=0) >= 7)
     support &= horizontal.mean(axis=0) >= 1.8
-    if support.mean() < .70:
+    coverage = support.mean()
+    if coverage < .70:
         return False
 
     # A wide average lets the two bright edges of a hole hide its empty center.
     # Keep the weakest span, including gaps between the foot and the destination.
     window = np.ones(8, dtype=np.int32)
-    return bool(np.convolve(support, window, "valid").min() >= 3 and
-                np.convolve(depth, window, "valid").min() >= 80)
+    weakest = np.convolve(support, window, "valid").min()
+    detail = np.convolve(depth, window, "valid").min()
+    if weakest >= 3 and detail >= 80:
+        return True
+    # A leaf tip can hide some vertical detail on a short step. Require
+    # stronger support across the route and in every eight-column span.
+    return bool(right - left <= 36 + 8 and coverage >= .85 and weakest >= 4 and detail >= 72)

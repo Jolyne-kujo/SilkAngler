@@ -304,8 +304,10 @@ class SessionTest(unittest.TestCase):
         slope.facing, slope.foot = -1, 384
         self.pose.side_effect = lambda *a, **kw: slope if self.emit.call_count == 2 else stance()
         self.glow.side_effect = lambda *_: 115 if not self.emit.called else None
-        self.session.anchor.shift.side_effect = [None, 218, 84, None, 84, 0]
-        with patch.object(fishing, "deck", return_value=True):
+        route = Mock()
+        route.shift.side_effect = [None, 218, 84, 84]
+        self.session.anchor.shift.side_effect = [None, None, 0]
+        with patch.object(fishing, "Anchor", return_value=route), patch.object(fishing, "deck", return_value=True):
             self.collect()
         self.assert_taps("AD")
         self.assertEqual(self.prompt.call_args.args[-1], 384)
@@ -335,11 +337,21 @@ class SessionTest(unittest.TestCase):
                 self.assert_taps("AAWD" if side == 1 else "DDWA")
                 self.assertEqual(self.session.catches, 1)
 
+    def test_only_a_clear_short_step_can_bring_the_prompt_into_range(self):
+        self.glow.side_effect = lambda *_: 83 if not self.emit.called else None
+        self.prompt.side_effect = lambda *_: (float(self.emit.call_count == 2), 451)
+        self.flash.return_value = 1900
+        self.session.anchor.shift.side_effect = [20, 20, 0]
+        with patch.object(fishing, "deck", side_effect=lambda *a: a[-1] <= 20) as path:
+            self.collect()
+        self.assertEqual([c.args[-1] for c in path.call_args_list], [76, 36, 20])
+        self.assert_taps("AWD")
+
     def test_second_step_gets_its_own_retries_after_a_wave(self):
         self.glow.side_effect = lambda *_: 170 if self.emit.call_count < 4 else None
         self.session.anchor.shift.side_effect = [84, 166, 166, 0]
-        # First step succeeds, then two frames block both the full and short step.
-        with patch.object(fishing, "deck", side_effect=[True, False, False, False, False, True]):
+        # First step succeeds, then two frames block all three step lengths.
+        with patch.object(fishing, "deck", side_effect=[True] + [False] * 6 + [True]):
             self.collect()
         self.assert_taps("AAD")
 
@@ -370,6 +382,20 @@ class SessionTest(unittest.TestCase):
             with self.assertRaisesRegex(fishing.Reposition, "走动后"):
                 self.collect()
         self.assert_taps("AW")
+        self.assertEqual(self.session.catches, 1)
+
+    def test_first_landmark_recovers_an_obscured_cast_after_pickup(self):
+        route = Mock()
+        route.shift.return_value = None
+        # Camera moved 6 pixels between casts and 38 more during the pickup.
+        self.session.anchor.shift.side_effect = [6, 44, 44, 0]
+        self.prompt.side_effect = lambda *_: (float(self.emit.call_count == 2), 450)
+        self.flash.return_value = 1900
+        self.glow.side_effect = lambda *_: 65 if not self.emit.called else None
+        with patch.object(fishing, "Anchor", return_value=route), patch.object(fishing, "deck", return_value=True):
+            self.collect()
+        self.assert_taps("AWD")
+        self.assertEqual(self.glow.call_args.args[3], 38)
         self.assertEqual(self.session.catches, 1)
 
     def test_no_second_step_when_camera_motion_cannot_be_confirmed(self):

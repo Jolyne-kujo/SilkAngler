@@ -130,7 +130,7 @@ class Session:
                     raise Reposition("浮漂可能在屏外或被遮挡。请收竿，缩短抛竿距离或换个位置。")
                 # A missed fish can cause a second splash as the player jerks forward.
                 if p.score > .87:
-                    spike = strike(frame, p) or transient(frame, prev, p)
+                    spike = prev is not None and (strike(frame, p, prev) or transient(frame, prev, p))
                     if not spike:
                         quiet += 1
                     elif quiet >= 3 and t-started > .65:
@@ -213,6 +213,14 @@ class Session:
                 if shift is None:
                     # Let the prompt take priority even during camera motion.
                     dx = route.shift(f)
+                    if dx is None:
+                        # Compare both views to the first shoreline, subtracting
+                        # any drift that already existed before this cast.
+                        start = self.anchor.shift(before)
+                        if start is not None:
+                            current = self.anchor.shift(f)
+                            if current is not None:
+                                dx = current - start
                     if dx is not None:
                         measured = (origin.x + dx - x) * self.side
                         if -20 <= measured <= 272 and abs(measured - travel) <= 32:
@@ -270,8 +278,12 @@ class Session:
                     self.keys.pause(.10)
                     continue
                 x, y = current.x, current.foot
-                if not deck(f, x, y, direction, distance):
-                    distance = 36 if distance > 36 and deck(f, x, y, direction, 36) else 0
+                for step_length in (distance, 36, 20):
+                    if step_length <= distance and deck(f, x, y, direction, step_length):
+                        distance = step_length
+                        break
+                else:
+                    distance = 0
             if distance < 12:
                 if not seen:
                     self.trace("落点已无光，停止靠近")

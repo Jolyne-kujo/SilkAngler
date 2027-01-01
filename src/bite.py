@@ -26,6 +26,9 @@ def transient(frame, prev, stance) -> int:
     _, labels, boxes, _ = cv2.connectedComponentsWithStats(cv2.dilate(mask, None))
     best = 0
     for label, (u, v, w, h, size) in enumerate(boxes[1:], 1):
+        # Rising luminous pods form a bright crescent well above the water.
+        if top + v + h < y - 20:
+            continue
         if not (11 <= w <= 116 and 17 <= h <= 116 and 145 <= size <= 3800 and .26 < w/h < 2.1):
             continue
         patch = np.s_[v:v+h, u:u+w]
