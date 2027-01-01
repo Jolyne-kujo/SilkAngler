@@ -1,0 +1,269 @@
+"""Deterministic safety tests. No Win32 bindings, game, screenshots or real sleeps."""
+
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+def load_source(name, **dependencies):
+    """Substitute the OS and vision modules before any application imports run."""
+    spec = importlib.util.spec_from_file_location(f"offline_{name}", SRC / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, dependencies):
+        spec.loader.exec_module(module)
+    return module
+
+
+def forbidden(*args, **kwargs):
+    raise AssertionError("Unexpected OS or vision call in an offline test")
+
+
+window = SimpleNamespace(user=object(), api=lambda *args: forbidden,
+                         active=forbidden, key_state=forbidden)
+controls = load_source("controls", window=window)
+vision = SimpleNamespace(pose=forbidden, prompt=forbidden, flash=forbidden,
+                         visible=forbidden, strike=forbidden, glow_distance=forbidden)
+fishing = load_source("fishing", controls=controls, vision=vision,
+                      anchor=SimpleNamespace(Anchor=forbidden), cv2=object(), numpy=object())
+
+
+class Clock:
+    """Advance only when the application waits on its stop event."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.cancelled = False
+
+    def monotonic(self):
+        return self.now
+
+    def wait(self, seconds):
+        self.now += seconds
+        if self.now > 90:
+            raise AssertionError("Session did not terminate within the test budget")
+
+    def is_set(self):
+        return self.cancelled
+
+
+def stance(name="stand", x=480):
+    return SimpleNamespace(name=name, score=.96, x=x, foot=400, facing=1)
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.focused = True
+        self.physical = set()
+        self.emit = Mock()
+        self.enterContext(patch.multiple(
+            controls, time=self.clock, active=lambda hwnd: self.focused,
+            key_state=lambda vk: 0x8000 if vk in self.physical else 0,
+            emit=self.emit,
+        ))
+        self.prompt = Mock(return_value=(0., 480))
+        self.flash = Mock(return_value=0)
+        self.glow = Mock(return_value=None)
+        self.pose = Mock(return_value=stance())
+        self.enterContext(patch.multiple(
+            fishing, monotonic=self.clock.monotonic, visible=lambda frame: True,
+            pose=self.pose, prompt=self.prompt, flash=self.flash, glow_distance=self.glow,
+        ))
+        self.keys = controls.Keys(1, self.clock)
+        self.screen = Mock()
+        settings = dict(modifier="S", cast="H", distance="远", reel="H", rate=12,
+                        pickup=True, left="A", right="D", collect="W")
+        self.session = fishing.Session(settings, self.keys, self.screen, Mock())
+        self.session.home = stance()
+        self.session.side = 1
+        self.session.anchor = Mock()
+        self.session.anchor.shift.return_value = 0
+
+    def assert_taps(self, sequence):
+        self.assertEqual(self.emit.call_args_list, [
+            call(ord(key), release) for key in sequence for release in (False, True)
+        ])
+        self.assertEqual(self.keys.held, [])
+
+    def collect(self):
+        self.session.collect(object(), self.session.home)
+
+    def test_focus_loss_during_capture_rejects_stale_frame(self):
+        def read(_):
+            self.focused = False
+            return object()
+
+        self.screen.read.side_effect = read
+        with self.assertRaises(controls.Halt):
+            self.collect()
+        self.prompt.assert_not_called()
+        self.assert_taps("")
+
+    def test_interrupt_during_charge_releases_both_keys_in_reverse_order(self):
+        def interrupt(vk, up):
+            if vk == ord("H") and not up:
+                self.focused = False
+
+        self.emit.side_effect = interrupt
+        with self.assertRaises(controls.Halt):
+            self.session.cast()
+        self.assertEqual(self.emit.call_args_list, [
+            call(ord("S"), False), call(ord("H"), False),
+            call(ord("H"), True), call(ord("S"), True),
+        ])
+        self.assertEqual(self.keys.held, [])
+
+    def test_cancel_before_cast_releases_the_modifier(self):
+        self.keys.deadline = .016
+        with self.assertRaises(controls.Halt):
+            self.session.cast()
+        self.assert_taps("S")
+
+    def test_timer_cuts_short_a_held_key(self):
+        self.keys.deadline = .031
+        with self.assertRaises(controls.Halt):
+            self.keys.tap("H", 2)
+        self.assertAlmostEqual(self.clock.now, .031)
+        self.assert_taps("H")
+
+    def test_stop_event_and_emergency_keys_cancel_a_tap(self):
+        for trigger in (None, controls.ESC, controls.F9):
+            with self.subTest(trigger=trigger):
+                self.clock.cancelled = False
+                self.physical.clear()
+                self.emit.reset_mock()
+
+                def stop(vk, up):
+                    if trigger is None:
+                        self.clock.cancelled = True
+                    else:
+                        self.physical.add(trigger)
+
+                self.emit.side_effect = stop
+                with self.assertRaises(controls.Halt):
+                    self.keys.tap("D", .4)
+                self.assert_taps("D")
+
+    def test_held_physical_key_is_neither_pressed_nor_released(self):
+        self.physical.add(ord("S"))
+        with self.assertRaises(controls.Halt):
+            self.session.cast()
+        self.keys.release_all()
+        self.assert_taps("")
+
+    def test_release_failure_does_not_leave_other_keys_untried(self):
+        self.keys.press("S")
+        self.keys.press("H")
+        self.focused = False
+        self.emit.reset_mock()
+        self.emit.side_effect = [controls.Halt(), None]
+        with self.assertRaises(controls.Halt):
+            self.keys.release_all()
+        self.assertEqual(self.emit.call_args_list, [call(ord("H"), True), call(ord("S"), True)])
+        self.assertEqual(self.keys.held, [ord("H")])
+        self.emit.side_effect = None
+        self.keys.release_all()
+        self.assertEqual(self.keys.held, [])
+
+    def test_initial_splash_does_not_trigger_reeling(self):
+        self.pose.side_effect = lambda *a, **kw: stance("wait" if self.clock.now < 1.5 else "stand")
+        with patch.object(fishing, "strike", lambda *_: int(self.clock.now < .25)):
+            self.assertIsNone(self.session.wait_bite())
+        self.assertEqual((self.session.casts, self.session.bites), (1, 0))
+        self.assert_taps("")
+
+    def test_one_brief_streak_is_seen_after_a_quiet_wait(self):
+        self.pose.return_value = stance("wait")
+        def bite(*_):
+            return 220 if .97 <= self.clock.now <= 1.03 else 0
+
+        with patch.object(fishing, "strike", bite):
+            self.assertEqual(self.session.wait_bite().name, "wait")
+        self.assertLessEqual(self.screen.read.call_count, 24)
+        self.assertEqual((self.session.casts, self.session.bites), (1, 1))
+        self.assert_taps("")
+
+    def test_reel_stops_when_the_landing_pose_appears(self):
+        self.pose.return_value = stance("land")
+        self.assertTrue(self.session.reel(stance("wait")))
+        self.assert_taps("H")
+
+    def test_no_prompt_or_glow_means_no_input(self):
+        self.collect()
+        self.assertEqual(self.session.catches, 0)
+        self.assert_taps("")
+
+    def test_glow_alone_cannot_authorize_pickup(self):
+        self.glow.return_value = 22
+        with self.assertRaises(controls.Halt):
+            self.collect()
+        self.assert_taps("")
+
+    def test_prompt_disappears_before_first_press(self):
+        self.prompt.side_effect = lambda *_: (float(self.prompt.call_count == 1), 480)
+        self.collect()
+        self.assert_taps("")
+        self.assertEqual(self.session.catches, 0)
+
+    def test_prompt_disappears_before_retry_and_no_flash_is_not_a_catch(self):
+        self.prompt.side_effect = lambda *_: (float(not self.emit.called), 480)
+        self.collect()
+        self.assert_taps("W")
+        self.assertEqual(self.session.catches, 0)
+
+    def test_persistent_prompt_without_flash_stops_after_bounded_retries(self):
+        self.prompt.return_value = (1., 480)
+        with self.assertRaises(controls.Halt):
+            self.collect()
+        retries = self.emit.call_count // 2
+        self.assertGreater(retries, 0)
+        self.assertLessEqual(retries, 6)
+        self.assert_taps("W" * retries)
+        self.assertEqual(self.session.catches, 0)
+
+    def test_unsafe_ground_blocks_movement_toward_a_drop(self):
+        self.glow.return_value = 95
+        with patch.object(fishing, "deck", return_value=False):
+            with self.assertRaises(controls.Halt):
+                self.collect()
+        self.assert_taps("")
+
+    def test_after_pickup_scan_again_for_another_drop_before_returning_home(self):
+        # One drop at the starting spot and another 90 pixels behind the player.
+        drops = {480, 390}
+        x = 480
+
+        def simulate(vk, up):
+            nonlocal x
+            if not up:
+                return
+            if vk == ord("W"):
+                drops.remove(x)
+            elif vk == ord("A"):
+                x -= 90
+            elif vk == ord("D"):
+                x += 90
+
+        self.emit.side_effect = simulate
+        self.prompt.side_effect = lambda *_: (float(x in drops), x)
+        self.flash.return_value = 2000
+        self.glow.side_effect = lambda *_: 90 if 390 in drops else None
+        self.pose.side_effect = lambda *a, **kw: stance(x=x)
+        with patch.object(fishing, "deck", return_value=True):
+            self.collect()
+        self.assert_taps("WAWD")
+        self.assertEqual(x, 480)
+        self.assertFalse(drops)
+        self.assertEqual(self.session.catches, 2)
+        self.session.update.assert_any_call(catches=1)
+        self.session.update.assert_any_call(catches=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

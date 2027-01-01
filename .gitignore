@@ -1,0 +1,14 @@
+/work/
+/实测/
+/使用说明.txt
+/.venv/
+/build/
+/dist/
+/release/
+__pycache__/
+*.py[cod]
+*.exe
+*.log
+*.jpg
+*.mp4
+settings.json
