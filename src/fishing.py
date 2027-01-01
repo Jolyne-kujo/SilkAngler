@@ -200,6 +200,7 @@ class Session:
         route = focus = None
         confirmed = False
         attempts = 0
+        blocked = 0
         for step in range(11):
             stop_at = monotonic() + .55
             seen = 0
@@ -275,9 +276,13 @@ class Session:
                 if not seen:
                     self.trace("落点已无光，停止靠近")
                     break
-                if step < 2:
+                # Count failed checks at this spot, not earlier successful steps.
+                blocked += 1
+                if blocked < 3:
                     continue
+                self.trace("路线未确认", x, y, "目标距离", round(remaining, 1))
                 raise Reposition("无法确认下一步有落脚点。请手动检查身后的掉落物。")
+            blocked = 0
             if route is None:
                 route = Anchor(before, origin.x, origin.foot)
             if focus is None or confirmed:

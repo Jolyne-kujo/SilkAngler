@@ -23,6 +23,14 @@ class TerrainTests(unittest.TestCase):
                 with self.subTest(direction=direction, distance=distance):
                     self.assertTrue(deck(frame, 480, 400, direction, distance))
 
+    def test_small_boot_height_changes_on_the_same_path(self):
+        frame = walkway()
+        for foot in (386, 421):
+            self.assertTrue(deck(frame, 480, foot, 1, 82))
+        frame[:, 512:522] = 0
+        for foot in (386, 400, 421):
+            self.assertFalse(deck(frame, 480, foot, 1, 82))
+
     def test_gently_sloped_low_contrast_layers(self):
         frame = walkway()
         y, x = np.indices((32, 960))

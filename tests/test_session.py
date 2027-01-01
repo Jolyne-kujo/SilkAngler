@@ -335,6 +335,14 @@ class SessionTest(unittest.TestCase):
                 self.assert_taps("AAWD" if side == 1 else "DDWA")
                 self.assertEqual(self.session.catches, 1)
 
+    def test_second_step_gets_its_own_retries_after_a_wave(self):
+        self.glow.side_effect = lambda *_: 170 if self.emit.call_count < 4 else None
+        self.session.anchor.shift.side_effect = [84, 166, 166, 0]
+        # First step succeeds, then two frames block both the full and short step.
+        with patch.object(fishing, "deck", side_effect=[True, False, False, False, False, True]):
+            self.collect()
+        self.assert_taps("AAD")
+
     def test_current_cast_guides_return_until_original_mark_is_visible_again(self):
         route = Mock()
         route.shift.return_value = 242

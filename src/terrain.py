@@ -17,6 +17,16 @@ def deck(frame, x, y, direction, distance):
     if left < 1 or right >= frame.shape[1] - 1 or y < 8 or y + 18 > frame.shape[0]:
         return False
 
+    # A few pixels of idle motion and a sloping bank can push the visible
+    # edge away from the nominal boot height. Check each complete path
+    # separately, so different rows cannot be spliced to bridge a hole.
+    for level in (y, y-4, y+4):
+        if 8 <= level <= frame.shape[0]-18 and _continuous(frame, left, right, level):
+            return True
+    return False
+
+
+def _continuous(frame, left, right, y):
     strip = cv2.cvtColor(frame[y-8:y+18, left-1:right+2], cv2.COLOR_BGR2GRAY)
     vertical = cv2.absdiff(strip[2:, 1:-1], strip[:-2, 1:-1])
     horizontal = cv2.absdiff(strip[:, 2:], strip[:, :-2])
