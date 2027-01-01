@@ -86,6 +86,7 @@ class SessionTest(unittest.TestCase):
         self.session.side = 1
         self.session.anchor = Mock()
         self.session.anchor.shift.return_value = 0
+        self.enterContext(patch.object(fishing, "Anchor", return_value=self.session.anchor))
 
     def assert_taps(self, sequence):
         self.assertEqual(self.emit.call_args_list, [
@@ -94,7 +95,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.keys.held, [])
 
     def collect(self):
-        self.session.collect(object(), self.session.home)
+        self.session.collect(object(), self.session.home, self.session.home)
 
     def test_float_outside_view_requests_a_move_without_reeling_or_changing_settings(self):
         for direction, x in ((1, 600), (-1, 360)):
@@ -124,12 +125,12 @@ class SessionTest(unittest.TestCase):
         self.collect()
         self.assert_taps("W")
         self.assertEqual(self.session.catches, 1)
-        self.glow.assert_not_called()
+        self.session.anchor.shift.assert_not_called()
+        self.glow.assert_called()
 
     def test_first_cast_does_not_require_a_trackable_floor_or_a_walkable_route(self):
         self.session.anchor.shift.return_value = None
-        with patch.object(fishing, "Anchor", return_value=self.session.anchor), \
-             patch.object(fishing, "deck", side_effect=forbidden), \
+        with patch.object(fishing, "deck", side_effect=forbidden), \
              patch.object(self.session, "wait_bite", side_effect=controls.Halt("first cast done")):
             with self.assertRaisesRegex(controls.Halt, "first cast done"):
                 self.session.run()
@@ -264,20 +265,112 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(self.session.reel(stance("wait")))
         self.assert_taps("H")
 
-    def test_no_landmarks_or_prompt_requests_a_manual_check(self):
-        self.session.anchor.shift.return_value = None
-        with self.assertRaisesRegex(fishing.Reposition, "手动检查"):
-            self.collect()
-        self.assert_taps("")
+    def test_three_stationary_casts_ignore_moving_water_and_missing_landmarks(self):
+        self.session.anchor.shift.side_effect = forbidden
+        with patch.object(self.session, "wait_bite", side_effect=[
+                 stance("wait"), stance("wait"), controls.Halt("third cast")]), \
+             patch.object(self.session, "reel", return_value=True):
+            with self.assertRaisesRegex(controls.Halt, "third cast"):
+                self.session.run()
+        self.session.anchor.shift.assert_not_called()
+        self.assertEqual([c.args[0] for c in self.emit.call_args_list if not c.args[1]],
+                         [ord(k) for k in "SHSHSH"])
         self.assertEqual(self.session.catches, 0)
 
-    def test_recheck_ground_after_a_brief_occlusion(self):
-        self.session.anchor.shift.side_effect = lambda f: (
-            None if 0 < self.clock.now < .3 else 0
-        )
+    def test_stationary_alignment_uses_hero_instead_of_wave_motion(self):
+        self.session.anchor.shift.return_value = 190
+        self.session.collect(object(), self.session.home, stance(x=484))
+        self.session.anchor.shift.assert_not_called()
+        self.assertGreater(self.glow.call_count, 2)
+        self.assertTrue(all(c.args[3] == 4 for c in self.glow.call_args_list))
+        self.assert_taps("")
+
+    def test_short_glint_and_separate_sparks_do_not_trigger_a_walk(self):
+        self.glow.side_effect = lambda *_: 123 if self.clock.now < .06 else (
+            195 if .2 < self.clock.now < .26 else None)
         self.collect()
         self.assert_taps("")
-        self.assertGreater(self.glow.call_count, 2)
+
+    def test_changed_stance_after_landing_does_not_start_a_walk(self):
+        dropped = stance()
+        dropped.foot += 31
+        with self.assertRaisesRegex(fishing.Reposition, "收竿后"):
+            self.session.collect(object(), self.session.home, dropped)
+        self.assert_taps("")
+        self.glow.assert_not_called()
+
+    def test_walking_on_slope_updates_feet_and_rechecks_camera_before_return(self):
+        slope = stance()
+        slope.facing, slope.foot = -1, 384
+        self.pose.side_effect = lambda *a, **kw: slope if self.emit.call_count == 2 else stance()
+        self.glow.side_effect = lambda *_: 115 if not self.emit.called else None
+        self.session.anchor.shift.side_effect = [None, 218, 84, None, 84, 0]
+        with patch.object(fishing, "deck", return_value=True):
+            self.collect()
+        self.assert_taps("AD")
+        self.assertEqual(self.prompt.call_args.args[-1], 384)
+        self.assertEqual(self.session.catches, 0)
+
+    def test_two_steps_uphill_prompt_flash_and_return_in_either_direction(self):
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                self.emit.reset_mock()
+                self.session.catches = 0
+                self.session.side = self.session.home.facing = side
+                def standing(*args, **kwargs):
+                    p = stance()
+                    walked = self.emit.call_count // 2
+                    p.foot -= [0, 12, 30, 30, 0][walked]
+                    p.facing = side if walked in (0, 4) else -side
+                    return p
+
+                self.pose.side_effect = standing
+                self.prompt.side_effect = lambda *_: (float(self.emit.call_count == 4), 480 - 22*side)
+                self.glow.side_effect = lambda *_: 186 if not self.emit.called else None
+                self.flash.return_value = 2000
+                self.session.anchor.shift.side_effect = [84*side, 160*side, 160*side, 0]
+                with patch.object(fishing, "deck", return_value=True) as path:
+                    self.collect()
+                self.assertEqual([c.args[2] for c in path.call_args_list], [400, 388])
+                self.assert_taps("AAWD" if side == 1 else "DDWA")
+                self.assertEqual(self.session.catches, 1)
+
+    def test_current_cast_guides_return_until_original_mark_is_visible_again(self):
+        route = Mock()
+        route.shift.return_value = 242
+        self.session.anchor.shift.side_effect = [None, 80, 0]
+        self.session.return_home(242, route, self.session.home)
+        self.assert_taps("DD")
+        self.assertEqual(route.shift.call_count, 1)
+
+    def test_route_check_uses_foot_height_from_the_frame_being_checked(self):
+        self.glow.side_effect = lambda *_: 80 if not self.emit.called else None
+        self.session.anchor.shift.side_effect = [74, 74, 0]
+        new = stance()
+        new.foot -= 4
+        self.pose.side_effect = lambda *a, **kw: new if not self.emit.called else stance()
+        with patch.object(fishing, "deck", side_effect=lambda f, x, y, d, n: y == 396):
+            self.collect()
+        self.assert_taps("AD")
+
+    def test_prompt_after_step_takes_priority_over_missing_landmarks(self):
+        self.session.anchor.shift.return_value = None
+        self.glow.return_value = 175
+        self.prompt.side_effect = lambda *_: (float(self.emit.call_count == 2), 458)
+        self.flash.return_value = 2000
+        with patch.object(fishing, "deck", return_value=True):
+            with self.assertRaisesRegex(fishing.Reposition, "走动后"):
+                self.collect()
+        self.assert_taps("AW")
+        self.assertEqual(self.session.catches, 1)
+
+    def test_no_second_step_when_camera_motion_cannot_be_confirmed(self):
+        self.session.anchor.shift.return_value = None
+        self.glow.return_value = 175
+        with patch.object(fishing, "deck", return_value=True):
+            with self.assertRaisesRegex(fishing.Reposition, "走动后"):
+                self.collect()
+        self.assert_taps("A")
 
     def test_no_prompt_or_glow_means_no_input(self):
         self.collect()

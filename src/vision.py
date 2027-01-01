@@ -50,15 +50,21 @@ def pose(frame, names=("stand", "wait"), facing=0, near=None):
     return best
 
 
-def glow_distance(before, frame, player, shift):
-    """Return the ground-relative distance to a new warm glow behind the fishing spot."""
+def glow_distance(before, frame, player, shift, foot=None, target=None):
+    """Find new glows and dark drops behind the cast, measured from its original stance."""
+    # After walking uphill, keep the search above the new foot level and
+    # around the observed drop. Distant scenery scrolls at a different speed.
     offsets = np.arange(22, 340)
+    if target is not None:
+        offsets = offsets[np.abs(offsets - target) <= 34]
     previous = player.x - player.facing * offsets
     current = previous + round(shift)
     valid = (previous >= 0) & (previous < 960) & (current >= 0) & (current < 960)
-    if valid.sum() < 40:
+    if valid.sum() < 43:
         return None
-    rows = slice(player.foot - 58, player.foot + 4)
+    y = player.foot if foot is None else foot
+    # The lip of a sloping bank can brighten right at the boot after a step.
+    rows = slice(y - 58, y - 4 if target is not None else y + 4)
     patch = frame[rows, current[valid]]
     b, g, r = cv2.split(patch.astype(np.int16))
     # Rolling waves briefly brighten the bank without creating an item glow.
@@ -67,7 +73,24 @@ def glow_distance(before, frame, player, shift):
     warm = (r > 108) & (r < 223) & (g > 92) & (r >= b-24) & (3*g >= 2*r)
     power = np.convolve((brighter & warm).sum(axis=0), np.ones(39), mode='same')
     peak = int(np.argmax(power))
-    if power[peak] < 119:
+    if power[peak] >= 119:
+        return int(offsets[valid][peak])
+    if target is not None:
+        return None
+    # A dark, rolling shell can cover its own halo against a bright bank.
+    # Only compare new outlines while stationary, away from the waterline.
+    rows = slice(y - 72, y - 8)
+    old = cv2.cvtColor(before[rows, previous[valid]], cv2.COLOR_BGR2GRAY)
+    new = cv2.cvtColor(frame[rows, current[valid]], cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(new, 60, 125)
+    edges[cv2.dilate(cv2.Canny(old, 60, 125), None, iterations=2) != 0] = 0
+    count = np.convolve((edges > 0).sum(axis=0), np.ones(43), mode="same")
+    count[(offsets[valid] < 70) | (offsets[valid] > 250)] = 0
+    peak = int(np.argmax(count))
+    if count[peak] < 130:
+        return None
+    window = slice(max(0, peak-21), peak+22)
+    if (cv2.subtract(old[:, window], new[:, window]) > 30).sum() < 150:
         return None
     return int(offsets[valid][peak])
 

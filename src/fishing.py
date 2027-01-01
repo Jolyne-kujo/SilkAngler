@@ -61,11 +61,11 @@ class Session:
         raise Reposition("请收竿，避开遮挡，在岸边站稳并面向水面。")
 
     def run(self):
-        self.show("确认钓位", "检查站姿、朝向和脚下的地面。")
+        self.show("确认钓位", "确认大黄蜂已站稳，记录朝向和脚底位置。")
         self.keys.pause(.35)
         self.home, first = self.stand(initial=True)
         self.side = self.home.facing
-        self.anchor = Anchor(first, self.home.x, self.home.foot)
+        self.anchor = Anchor(first, self.home.x, self.home.foot) if self.cfg["pickup"] else None
         self.trace("起点", self.home)
         self.keys.deadline = monotonic() + self.cfg["minutes"] * 60
         self.update(deadline=self.keys.deadline)
@@ -73,10 +73,6 @@ class Session:
             p, f = self.stand(initial=True)
             if p.facing != self.side or abs(p.foot-self.home.foot) > 15:
                 raise Reposition("朝向或站位改变，请重新站好。")
-            if self.cfg["pickup"]:
-                shift = self.anchor.shift(f)
-                if shift is not None and abs(p.x - self.home.x - shift) > 19:
-                    raise Reposition("已经偏离起点。请站回钓位，面向水面。")
             self.cast()
             bite = self.wait_bite()
             if not bite:
@@ -87,11 +83,11 @@ class Session:
                 continue
             landed = self.reel(bite)
             self.show("等待落地", "等待收线结束，重新确认角色位置。")
-            p, frame = self.stand(timeout=4)
+            landed_pose, _ = self.stand(timeout=4)
             self.misses = 0
             if self.cfg["pickup"]:
                 self.keys.pause(.14 if landed else .29)
-                self.collect(f, p)
+                self.collect(f, p, landed_pose)
             else:
                 self.keys.pause(.68)
             self.keys.pause(.23)
@@ -188,51 +184,58 @@ class Session:
                 self.next_frame(t, min(.025, max(.001,next_press-t)))
         raise Halt("连按后未识别到收线，已停止。请检查 QTE 键。")
 
-    def offset(self, frame, x):
-        shift = self.anchor.shift(frame)
-        if shift is None:
-            raise Reposition("看不清原来的地面，已停止移动。")
-        return x - self.home.x - shift
-
     def move(self, direction, seconds):
         self.trace("移动", direction, round(seconds,3))
         self.keys.tap(self.cfg["left" if direction < 0 else "right"], seconds)
 
-    def collect(self, before, player):
-        self.show("寻找掉落物", "跟踪地上的光，靠近后等“拾取”提示。")
+    def collect(self, before, origin, player):
+        self.show("寻找掉落物", "寻找新掉落物，靠近后等“拾取”提示。")
         x, y = player.x, player.foot
-        start_shift = self.anchor.shift(before)
-        moved = False
+        if player.facing != self.side or abs(y - origin.foot) > 15 or abs(x - origin.x) > 24:
+            raise Reposition("收竿后站位有变化。请检查人物位置和朝向。")
+        # Until a movement key is pressed, Hornet's settled pose gives the
+        # alignment directly. Waves below the feet cannot veto another cast.
+        shift = x - origin.x
+        travel = 0
+        route = focus = None
         confirmed = False
-        target = None
         attempts = 0
-        # Foreground scenery can hide the glow for a few frames. Keep the last
-        # world position until either the label appears or the area is checked.
         for step in range(11):
             stop_at = monotonic() + .55
             seen = 0
-            aligned = 0
-            label = False
+            candidate = target = None
             while True:
                 f = self.frame()
                 score, px = prompt(f, x, y)
                 if score > .63:
-                    label = True
                     break
-                shift = self.anchor.shift(f) if start_shift is not None else None
-                if shift is not None:
-                    if not moved and abs(x - self.home.x - shift) > 27:
-                        raise Reposition("镜头偏移过大。请回到平地，面向水面。")
-                    aligned += 1
-                    spot = glow_distance(before, f, player, shift - start_shift)
-                    if spot is not None:
+                if shift is None:
+                    # Let the prompt take priority even during camera motion.
+                    dx = route.shift(f)
+                    if dx is not None:
+                        measured = (origin.x + dx - x) * self.side
+                        if -20 <= measured <= 272 and abs(measured - travel) <= 32:
+                            shift, travel = dx, measured
+                            self.trace("走后站位", x, y, "距钓位", round(travel, 1))
+                            stop_at = monotonic() + .55
+                    if shift is None:
+                        if monotonic() >= stop_at:
+                            raise Reposition("走动后无法确认离钓位多远。请手动检查位置。")
+                        self.keys.pause(.06)
+                        continue
+                spot = glow_distance(before, f, origin, shift, y, focus)
+                if spot is not None:
+                    now = monotonic()
+                    if candidate is None or abs(spot - candidate) > 20:
+                        candidate, since, seen = spot, now, 1
+                    else:
                         seen += 1
-                        if seen >= 2:
+                        if now - since >= .09:
                             target = spot
                 if monotonic() >= stop_at:
                     break
-                self.keys.pause(.019)
-            if label:
+                self.keys.pause(.026)
+            if score > .63:
                 self.trace("拾取提示", round(score,2), px)
                 if attempts >= 3:
                     raise Halt("拾取提示持续存在，已停止。请检查拾取键。")
@@ -242,55 +245,55 @@ class Session:
                     confirmed = True
                     self.update(catches=self.catches)
                     self.show("检查地面", "确认拾取后，检查附近有没有剩余的发光物。")
-                    target = None
                 continue
+            # Do not let the search drift across the shore as the camera pans.
+            if focus is not None and not confirmed and focus - travel > 45:
+                target = focus
             if target is None:
-                if aligned < 2 and not confirmed:
-                    raise Reposition("看不清掉落位置。请手动检查，换到地面清楚的钓位。")
                 self.trace("地面已清空" if confirmed else "无拾取提示或发光物，跳过")
                 break
-            if shift is None:
-                # A bouncing drop can land beside us while the camera settles.
-                if step < 4:
-                    continue
-                raise Reposition("地面被遮挡。请检查身旁的掉落物，手动回到钓位。")
-            current = pose(f, ("stand",), near=(x, y))
-            if current.score < .70 or abs(current.foot - y) >= 13:
-                raise Reposition("人物被遮挡或地面有坡度。请手动拾取，回到钓位。")
-            x = current.x
-            travel = (player.x + shift - start_shift - x) * self.side
             remaining = target - travel
-            self.trace("发光位置",target,"已移动",round(travel,1),"命中帧",seen)
-            if abs(travel) > 272 or travel < -26:
-                raise Reposition("已走出拾取范围，请手动回到钓点。")
+            self.trace("掉落位置", target, "已移动", round(travel,1), "命中帧", seen)
             if abs(remaining) <= 22:
-                if seen >= 2:
-                    # Allow a jumping fish to land before deciding no prompt exists.
-                    if step < 7:
-                        continue
-                    raise Reposition("附近仍有发光物，但未出现拾取提示。请检查游戏画面。")
-                if not confirmed and attempts and step < 7:
-                    target = None
+                if step < 7:
                     continue
-                self.trace("附近没有发光物或拾取提示")
-                break
+                raise Reposition("附近仍有发光物，但未出现拾取提示。请检查游戏画面。")
             direction = -self.side if remaining > 0 else self.side
             allowed = 251-travel if remaining > 0 else travel
             distance = min(abs(remaining)-7, allowed, 82)
-            if direction == -self.side and not deck(f, x, y, direction, distance):
-                distance = 36 if distance > 36 and deck(f, x, y, direction, 36) else 0
+            if direction == -self.side:
+                # On a slope the camera can still pan vertically after a step.
+                # Check the route at the feet in the same frame we are testing.
+                current = pose(f, ("stand",), near=(x, y))
+                if current.score < .77 or abs(current.foot - y) > 12 or abs(current.x - x) > 12:
+                    self.keys.pause(.10)
+                    continue
+                x, y = current.x, current.foot
+                if not deck(f, x, y, direction, distance):
+                    distance = 36 if distance > 36 and deck(f, x, y, direction, 36) else 0
             if distance < 12:
-                if seen >= 2:
-                    if not moved and step < 2:
-                        continue
-                    raise Reposition("通往掉落物的地面不清。请手动拾取后回到钓位。")
-                break
+                if not seen:
+                    self.trace("落点已无光，停止靠近")
+                    break
+                if step < 2:
+                    continue
+                raise Reposition("无法确认下一步有落脚点。请手动检查身后的掉落物。")
+            if route is None:
+                route = Anchor(before, origin.x, origin.foot)
+            if focus is None or confirmed:
+                focus = target
             self.move(direction, distance / 280)
-            moved = True
+            self.keys.pause(.16)
+            current, _ = self.stand(timeout=2)
+            if abs(current.foot - y) > 24:
+                raise Reposition("这一步高度变化过大。请检查脚下位置。")
+            x, y = current.x, current.foot
+            travel -= direction * self.side * distance
+            shift = None
         else:
             raise Reposition("仍未确认拾取完成，已停止。")
-        if moved:
-            self.return_home()
+        if route is not None:
+            self.return_home(travel, route, origin)
 
     def pick(self, px, y):
         self.show("拾取", "已看到拾取提示，等待拾取闪光。")
@@ -310,22 +313,26 @@ class Session:
                 self.keys.pause(.023)
         return False
 
-    def return_home(self):
-        self.show("返回钓位", "对照起点的地面纹理，恢复位置和朝向。")
+    def return_home(self, travel, route, origin):
+        self.show("返回钓位", "根据脚底位置和岸边参照，恢复原来的位置和朝向。")
         k = self.keys
         k.pause(.23)
-        for attempt in range(5):
+        for attempt in range(8):
             frame = self.frame()
             p = pose(frame, ("stand",), near=(self.home.x, self.home.foot))
-            clear = p.score >= .69 and abs(p.foot-self.home.foot) < 12
-            offset = self.offset(frame, p.x if clear else self.home.x)
-            if not clear:
-                # The character may be behind a foreground column. Retrace only
-                # the verified ground on the way back, leaving room to reassess.
-                if 55 < -offset*self.side < 273:
-                    self.move(self.side, min(.30, (-offset*self.side-35)/282))
-                else:
-                    k.pause(.105)
+            if p.score < .77:
+                k.pause(.105)
+                continue
+            # The original landmark prevents cumulative drift. A later cast can
+            # reveal a better view of the bank when far from the fishing spot.
+            for reference, start in ((self.anchor, self.home), (route, origin)):
+                shift = reference.shift(frame)
+                if shift is not None:
+                    offset = p.x - start.x - shift
+                    if abs(-offset * self.side - travel) <= 36:
+                        break
+            else:
+                k.pause(.105)
                 continue
             self.trace("回位偏移", round(offset,1), p)
             if abs(offset) > 272:
@@ -333,7 +340,7 @@ class Session:
             # Approach the mark facing the water. Allow a small sub-step error.
             behind = -offset*self.side
             if abs(offset) <= 13:
-                if p.score <= .81:
+                if p.score <= .81 or abs(p.foot - self.home.foot) > 15:
                     k.pause(.105)
                     continue
                 if p.facing == self.side:
@@ -345,5 +352,6 @@ class Session:
                 direction = self.side
                 duration = min(.59, max(.033, behind/278))
             self.move(direction, duration)
+            travel = behind - direction * self.side * duration * 280
             k.pause(.32)
         raise Reposition("未能精确回位，已停止。请面向水面重新开始。")

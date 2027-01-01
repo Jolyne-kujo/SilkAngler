@@ -104,6 +104,33 @@ class GlowTests(unittest.TestCase):
                 self.assertAlmostEqual(distance, 190, delta=2)
                 self.assertIsNone(vision.glow_distance(before, ground, player, shift))
 
+    def test_uphill_pickup_ignores_water_and_distant_scenery_after_walking(self):
+        for facing in (-1, 1):
+            with self.subTest(facing=facing):
+                p = vision.Pose("stand", 1., 480, 462, facing)
+                shift = 160 * facing
+                near = 480 - 26 * facing
+                frame = blank()
+                warm = (136, 152, 175)
+                # The shoreline brightens at boot level as the camera moves.
+                frame[430:456, near-28:near+28] = warm
+                cv2.circle(frame, (480 - 145 * facing, 410), 21, warm, -1)
+                self.assertIsNone(vision.glow_distance(blank(), frame, p, shift, 434, 186))
+                cv2.circle(frame, (near, 409), 16, warm, -1)
+                spot = vision.glow_distance(blank(), frame, p, shift, 434, 186)
+                self.assertAlmostEqual(spot, 186, delta=4)
+
+    def test_dark_shell_on_bright_bank_only_counts_as_a_new_object(self):
+        before = np.full_like(blank(), (170, 152, 120))
+        player = vision.Pose("stand", 1., 480, 462, 1)
+        after = before.copy()
+        for radius in (18, 12, 6):
+            cv2.circle(after, (300, 419), radius, (60, 42, 20), 3)
+        self.assertAlmostEqual(vision.glow_distance(before, after, player, 0), 180, delta=5)
+        self.assertIsNone(vision.glow_distance(after, after, player, 0))
+        self.assertIsNone(vision.glow_distance(after, before, player, 0))
+        self.assertIsNone(vision.glow_distance(before, after, player, 0, 450, 180))
+
     def test_brightening_of_a_warm_shoreline_is_not_a_new_drop(self):
         player = vision.Pose("stand", 1., 480, 400, 1)
         before = blank()
