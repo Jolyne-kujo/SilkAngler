@@ -287,7 +287,7 @@ class App(tk.Tk):
         self._render()
 
     def start(self):
-        """Validate once for both the start button and the controller's F8 shortcut."""
+        """Start from either the button or F8 without changing window state or focus."""
         if self._running:
             return
         try:
@@ -299,7 +299,6 @@ class App(tk.Tk):
             if not self._error:
                 self._duration = settings["minutes"] * 60
                 self._lock(True)
-                self.iconify()
                 return
         self._render()
 

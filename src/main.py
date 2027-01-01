@@ -130,7 +130,7 @@ class Controller:
             end = status.pop("deadline",None)
             status.update(game=bool(hwnd), focused=active(hwnd), remaining=max(0, end-now) if end else -1)
             self.ui.refresh(status)
-            self.next_status = now + (.2 if running else .75)
+            self.next_status = now + (.2 if status.get("running") else .75)
         self.ui.after(15, self.tick)
 
 
