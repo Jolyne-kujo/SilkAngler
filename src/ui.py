@@ -94,6 +94,8 @@ class App(tk.Tk):
         px = self._px
         self.title("丝之歌钓鱼助手")
         self.protocol("WM_DELETE_WINDOW", on_close)
+        # A short press in the visible window can fall between polling ticks.
+        self.bind("<F9>", lambda event: self._stop() if self._running else None)
         self.configure(bg=BG)
         self.resizable(False, False)
         left = (width - px(WIDTH)) // 2
