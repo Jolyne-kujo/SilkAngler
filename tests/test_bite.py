@@ -42,6 +42,15 @@ class TransientTests(unittest.TestCase):
         self.assertGreater(transient(frame, before, stance()), 0)
         self.assertGreater(transient(cv2.flip(frame, 1), before, stance(-1)), 0)
 
+    def test_green_tinted_fan_on_dark_water_is_distinct_from_saturated_green(self):
+        before = np.full_like(scene(), (52, 83, 28))
+        frame = before.copy()
+        fan(frame, 812, 468, (141, 176, 148), 1)
+        self.assertGreater(transient(frame, before, stance()), 0)
+        self.assertGreater(transient(cv2.flip(frame, 1), before, stance(-1)), 0)
+        fan(frame, 812, 468, (141, 205, 148), 1)
+        self.assertEqual(transient(frame, before, stance()), 0)
+
     def test_partial_streak_at_client_edge(self):
         frame = scene()
         fan(frame, 937, 422, (108, 130, 150), 1)

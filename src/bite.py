@@ -21,7 +21,8 @@ def transient(frame, prev, stance) -> int:
     mask = cv2.inRange(frame[top:bottom, left:right], (63, 80, 93), (255, 255, 255))
     mask &= cv2.inRange(gain, 45, 255)
     mask &= cv2.inRange(cv2.subtract(b, r), 0, 16)
-    mask &= cv2.inRange(cv2.subtract(g, r), 0, 16)
+    # Green light tints the thin tips more than the center of the fan.
+    mask &= cv2.inRange(cv2.subtract(g, r), 0, 32)
 
     _, labels, boxes, _ = cv2.connectedComponentsWithStats(cv2.dilate(mask, None))
     best = 0
