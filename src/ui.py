@@ -191,6 +191,20 @@ class App(tk.Tk):
             if i < 2:
                 self._line(187 + 154*i, 226, 187 + 154*i, 250)
 
+        # A non-modal notice keeps the counters visible and leaves focus with the game.
+        warn = "#ffcb7a"
+        view.create_rectangle(px(34), px(96), px(494), px(209), fill=PANEL,
+                              outline="", tags="notice")
+        view.create_line(px(44), px(204), px(484), px(204), width=px(2),
+                         fill=warn, tags="notice")
+        view.create_text(px(44), px(124), text="请调整钓位", font=self._font(28, True),
+                         anchor="w", fill=warn, tags="notice")
+        view.create_text(px(484), px(124), text="站好后按 F8 开始", font=self._font(15, True),
+                         anchor="e", fill=TEXT, tags="notice")
+        view.create_text(px(44), px(151), font=self._font(16), anchor="nw", fill=TEXT,
+                         width=px(440), tags=("notice", "reason"))
+        view.itemconfigure("notice", state="hidden")
+
     def _draw_settings(self):
         px = self._px
         self._text(PAD, 302, "钓鱼设置", 16, TEXT, True)
@@ -326,6 +340,10 @@ class App(tk.Tk):
 
     def _render(self):
         info = self._status
+        alert = info.get("attention") and not self._running and not self._error
+        if alert:
+            self._view.itemconfigure("reason", text=info["detail"])
+        self._view.itemconfigure("notice", state="normal" if alert else "hidden")
         if info.get("focused"):
             self._set("game", "●  游戏在前台", AQUA)
         elif info.get("game"):

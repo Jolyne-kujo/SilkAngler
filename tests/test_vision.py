@@ -104,6 +104,14 @@ class GlowTests(unittest.TestCase):
                 self.assertAlmostEqual(distance, 190, delta=2)
                 self.assertIsNone(vision.glow_distance(before, ground, player, shift))
 
+    def test_brightening_of_a_warm_shoreline_is_not_a_new_drop(self):
+        player = vision.Pose("stand", 1., 480, 400, 1)
+        before = blank()
+        before[373:395, 345:401] = (96, 98, 110)
+        after = before.copy()
+        after[373:395, 345:401] = (122, 125, 154)
+        self.assertIsNone(vision.glow_distance(before, after, player, 0))
+
     def test_wrong_side_cool_light_and_red_marks_are_ignored(self):
         player = vision.Pose("stand", 1., 480, 400, 1)
         after = blank()

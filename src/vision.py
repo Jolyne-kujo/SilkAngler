@@ -61,7 +61,8 @@ def glow_distance(before, frame, player, shift):
     rows = slice(player.foot - 58, player.foot + 4)
     patch = frame[rows, current[valid]]
     b, g, r = cv2.split(patch.astype(np.int16))
-    brighter = r - before[rows, previous[valid], 2] > 35
+    # Rolling waves briefly brighten the bank without creating an item glow.
+    brighter = r - before[rows, previous[valid], 2] > 55
     # The diffuse highlight is warmer than the water and less saturated than the cloak.
     warm = (r > 108) & (r < 223) & (g > 92) & (r >= b-24) & (3*g >= 2*r)
     power = np.convolve((brighter & warm).sum(axis=0), np.ones(39), mode='same')

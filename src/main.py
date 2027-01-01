@@ -11,7 +11,7 @@ import time
 import cv2
 from window import dpi, ui_dpi, game_window, active, Screen, kernel, api, w, close
 from controls import Keys, Halt, F8, F9, ESC, down
-from fishing import Session
+from fishing import Reposition, Session
 from ui import App, DEFAULTS, _read
 
 ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SilkAngler"
@@ -66,7 +66,7 @@ class Controller:
             return "无法写入本地设置，请检查磁盘空间。"
         self.next_status = 0.
         self.cancel.clear()
-        self.update(running=True,stage="等待切入游戏",detail="请在 15 秒内切回游戏。",deadline=None,
+        self.update(running=True,attention=False,stage="等待切入游戏",detail="请在 15 秒内切回游戏。",deadline=None,
                     casts=0,bites=0,catches=0)
         self.task = threading.Thread(target=self.worker, args=(hwnd,settings), daemon=False)
         self.task.start()
@@ -88,6 +88,9 @@ class Controller:
                 Session(settings, key, screen, self.update, trace).run()
             finally:
                 key.release_all()
+        except Reposition as reason:
+            trace("请调整钓位", reason)
+            self.update(stage="请调整钓位", detail=str(reason), attention=True)
         except Halt as reason:
             trace("停止", reason)
             self.update(stage="定时结束" if str(reason) == "设定时间已到。" else "已停止",detail=str(reason))

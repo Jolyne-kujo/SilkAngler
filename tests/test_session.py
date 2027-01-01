@@ -30,6 +30,8 @@ controls = load_source("controls", window=window)
 vision = SimpleNamespace(pose=forbidden, prompt=forbidden, flash=forbidden,
                          visible=forbidden, strike=forbidden, glow_distance=forbidden)
 fishing = load_source("fishing", controls=controls, vision=vision,
+                      terrain=SimpleNamespace(deck=forbidden),
+                      bite=SimpleNamespace(transient=lambda frame, prev, stance: 0),
                       anchor=SimpleNamespace(Anchor=forbidden), cv2=object(), numpy=object())
 
 
@@ -77,7 +79,7 @@ class SessionTest(unittest.TestCase):
         ))
         self.keys = controls.Keys(1, self.clock)
         self.screen = Mock()
-        settings = dict(modifier="S", cast="H", distance="远", reel="H", rate=12,
+        settings = dict(modifier="S", cast="H", distance="远", reel="H", rate=12, minutes=1,
                         pickup=True, left="A", right="D", collect="W")
         self.session = fishing.Session(settings, self.keys, self.screen, Mock())
         self.session.home = stance()
@@ -93,6 +95,49 @@ class SessionTest(unittest.TestCase):
 
     def collect(self):
         self.session.collect(object(), self.session.home)
+
+    def test_float_outside_view_requests_a_move_without_reeling_or_changing_settings(self):
+        for direction, x in ((1, 600), (-1, 360)):
+            with self.subTest(direction=direction):
+                self.session.side = direction
+                self.pose.return_value = stance("wait", x=x)
+                with patch.object(fishing, "strike", return_value=0):
+                    with self.assertRaisesRegex(fishing.Reposition, "屏外"):
+                        self.session.wait_bite()
+                self.assertEqual(self.session.cfg["distance"], "远")
+                self.assertEqual(self.session.bites, 0)
+                self.assert_taps("")
+        self.assertLess(self.clock.now, 4)
+
+    def test_obscured_edge_times_out_without_guessing_or_walking(self):
+        self.pose.return_value = stance("wait", x=414)
+        with patch.object(fishing, "strike", return_value=0):
+            with self.assertRaisesRegex(fishing.Reposition, "遮挡"):
+                self.session.wait_bite()
+        self.assertTrue(35 <= self.clock.now < 36)
+        self.assert_taps("")
+
+    def test_untrackable_ground_still_allows_prompted_pickup_without_walking(self):
+        self.session.anchor.shift.return_value = None
+        self.prompt.side_effect = lambda *_: (float(not self.emit.called), 480)
+        self.flash.return_value = 2000
+        self.collect()
+        self.assert_taps("W")
+        self.assertEqual(self.session.catches, 1)
+        self.glow.assert_not_called()
+
+    def test_first_cast_does_not_require_a_trackable_floor_or_a_walkable_route(self):
+        self.session.anchor.shift.return_value = None
+        with patch.object(fishing, "Anchor", return_value=self.session.anchor), \
+             patch.object(fishing, "deck", side_effect=forbidden), \
+             patch.object(self.session, "wait_bite", side_effect=controls.Halt("first cast done")):
+            with self.assertRaisesRegex(controls.Halt, "first cast done"):
+                self.session.run()
+        self.assertEqual(self.emit.call_args_list, [
+            call(ord("S"), False), call(ord("H"), False),
+            call(ord("H"), True), call(ord("S"), True),
+        ])
+        self.assertEqual(self.keys.held, [])
 
     def test_focus_loss_during_capture_rejects_stale_frame(self):
         def read(_):
@@ -189,10 +234,50 @@ class SessionTest(unittest.TestCase):
         self.assertEqual((self.session.casts, self.session.bites), (1, 1))
         self.assert_taps("")
 
+    def test_opposite_slope_streak_with_a_weak_wait_pose_is_not_a_bite(self):
+        weak = stance("wait")
+        weak.score = .81
+        self.pose.side_effect = lambda *a, **kw: weak if self.clock.now < 1.5 else stance()
+        with patch.object(fishing, "strike", lambda *_: 300 if self.clock.now >= 1 else 0):
+            self.assertIsNone(self.session.wait_bite())
+        self.assertGreaterEqual(self.clock.now, 1.5)
+        self.assertEqual((self.session.casts, self.session.bites), (1, 0))
+        self.assert_taps("")
+
+    def test_new_flash_during_steady_wait_can_trigger_without_a_static_streak(self):
+        self.pose.return_value = stance("wait")
+        self.screen.read.side_effect = lambda _: object()
+
+        def flash(frame, prev, player):
+            if 1 <= self.clock.now < 1.1 and prev is not None and frame is not prev:
+                return 420
+            return 0
+
+        with patch.object(fishing, "strike", return_value=0), patch.object(fishing, "transient", flash):
+            self.assertEqual(self.session.wait_bite().name, "wait")
+        self.assertTrue(1 <= self.clock.now < 1.1)
+        self.assertEqual((self.session.casts, self.session.bites), (1, 1))
+        self.assert_taps("")
+
     def test_reel_stops_when_the_landing_pose_appears(self):
         self.pose.return_value = stance("land")
         self.assertTrue(self.session.reel(stance("wait")))
         self.assert_taps("H")
+
+    def test_no_landmarks_or_prompt_requests_a_manual_check(self):
+        self.session.anchor.shift.return_value = None
+        with self.assertRaisesRegex(fishing.Reposition, "手动检查"):
+            self.collect()
+        self.assert_taps("")
+        self.assertEqual(self.session.catches, 0)
+
+    def test_recheck_ground_after_a_brief_occlusion(self):
+        self.session.anchor.shift.side_effect = lambda f: (
+            None if 0 < self.clock.now < .3 else 0
+        )
+        self.collect()
+        self.assert_taps("")
+        self.assertGreater(self.glow.call_count, 2)
 
     def test_no_prompt_or_glow_means_no_input(self):
         self.collect()
